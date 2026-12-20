@@ -17,6 +17,7 @@ from .api import ItchApiClient
 from .utils import ItchDownloadError, get_int_after_marker_in_json, should_skip_item_by_glob, should_skip_item_by_regex
 from .consts import ITCH_GAME_URL_REGEX
 from .config import Settings
+from .html5 import Html5Downloader, find_embedded_game_url
 from .infobox import parse_infobox, InfoboxMetadata
 
 TARGET_PATHS = {
@@ -26,6 +27,7 @@ TARGET_PATHS = {
     "files": "files",
     "screenshots": "screenshots",
     "hh-metadata": "game.json",
+    "html5": "html5.json",
 }
 
 
@@ -54,6 +56,7 @@ class GameMetadata(TypedDict, total=False):
 
     rating: dict[str, float | int]
     extra: InfoboxMetadata
+    html5: dict[str, Any]
 
     created_at: str
     updated_at: str
@@ -63,8 +66,8 @@ class GameMetadata(TypedDict, total=False):
 
 class GameDownloader:
     def __init__(self, settings: Settings, keys: dict[int, str]) -> None:
-        if not settings.api_key:
-            raise ValueError("Cannot create a game downloader without a valid API key!")
+        if not settings.api_key and not settings.html5:
+            raise ValueError("Cannot create a game downloader without a valid API key or --html5!")
 
         self.settings = settings
         self.download_keys = keys
@@ -369,7 +372,7 @@ class GameDownloader:
 
         paths: dict[str, str] = {k: os.path.join(download_path, v) for k, v in TARGET_PATHS.items()}
 
-        if os.path.exists(paths["metadata"]) and skip_downloaded:
+        if os.path.exists(paths["metadata"]) and skip_downloaded and not self.settings.html5:
             # As metadata is the final file we write, all the files
             # should already be downloaded at this point.
             logging.info("Skipping already-downloaded game for URL: %s", url)
@@ -391,21 +394,28 @@ class GameDownloader:
             return DownloadResult(url, False, [str(e)], [])
 
         credentials = self.get_credentials(title, game_id)
-        try:
-            game_uploads_req = self.client.get(f"/games/{game_id}/uploads", data=credentials, timeout=15)
-            game_uploads_req.raise_for_status()
-        except Exception as e:
-            return DownloadResult(url, False, [f"Could not fetch game uploads for {title}: {e}"], [])
-
-        game_uploads = game_uploads_req.json()["uploads"]
-        logging.debug("Found %d upload(s): %s", len(game_uploads), str(game_uploads))
-
         external_urls = []
         errors = []
+        game_uploads = []
+
+        if self.settings.api_key:
+            try:
+                game_uploads_req = self.client.get(f"/games/{game_id}/uploads", data=credentials, timeout=15)
+                game_uploads_req.raise_for_status()
+                game_uploads = game_uploads_req.json()["uploads"]
+            except Exception as e:
+                message = f"Could not fetch game uploads for {title}: {e}"
+                if not self.settings.html5:
+                    return DownloadResult(url, False, [message], [])
+                errors.append(message)
+            logging.debug("Found %d upload(s): %s", len(game_uploads), str(game_uploads))
+        elif not self.settings.html5:
+            raise ValueError("Cannot download uploads without a valid API key!")
 
         try:
             os.makedirs(paths["files"], exist_ok=True)
             romfile = None
+            downloaded_upload_count = 0
             for upload in game_uploads:
                 if any(key not in upload for key in ("id", "filename", "type", "traits", "storage")):
                     errors.append(f"Upload metadata incomplete: {upload}")
@@ -465,6 +475,7 @@ class GameDownloader:
                 except FileNotFoundError:
                     errors.append(f"Downloaded file not found for upload {upload}")
                     continue
+                downloaded_upload_count += 1
 
                 downloaded_size = downloaded_file_stat.st_size
                 content_size = self.get_decompressed_content_size(target_path)
@@ -503,6 +514,49 @@ class GameDownloader:
                             break
                     except zipfile.BadZipFile:
                         errors.append(f"Bad zip file: {zip_path}")
+
+            file_filters_active = any((
+                self.settings.filter_files_type,
+                self.settings.filter_files_platform,
+                self.settings.filter_files_glob,
+                self.settings.filter_files_regex,
+            ))
+            should_download_html5 = (
+                not self.settings.hh_export
+                and (self.settings.html5 or (downloaded_upload_count == 0 and not file_filters_active))
+            )
+            if should_download_html5:
+                embedded_url = find_embedded_game_url(site, url)
+                if embedded_url is not None:
+                    logging.info("Downloading embedded HTML5 game from %s", embedded_url)
+                    html5_root = os.path.join(paths["files"], "html5")
+                    archive_name = f"{game}-html5.zip"
+                    html5_archive = os.path.join(paths["files"], archive_name)
+                    html5_downloader = Html5Downloader(self.client.requests, html5_root, html5_archive)
+                    html5_result = html5_downloader.download(embedded_url)
+                    if html5_result["complete"]:
+                        html5_info = {
+                            "complete": True,
+                            "entry": f"files/html5/{html5_result['entry']}",
+                            "root": "files/html5",
+                            "manifest": "html5.json",
+                            "archive": f"files/{archive_name}",
+                            "file_count": len(html5_result["files"]),
+                            "total_size": sum(item["size"] for item in html5_result["files"]),
+                        }
+                    else:
+                        html5_info = {
+                            "complete": False,
+                            "errors": html5_result["errors"],
+                        }
+                    metadata["html5"] = html5_info
+                    errors.extend(html5_result["errors"])
+                    with open(paths["html5"], "w", encoding="utf-8") as f:
+                        json.dump(html5_result, f, indent=4)
+                elif self.settings.html5:
+                    errors.append(f"No embedded HTML5 game was found on {url}")
+                elif downloaded_upload_count == 0:
+                    errors.append(f"No downloadable uploads or embedded HTML5 game found for {title}")
 
             logging.debug("Done downloading files for %s", title)
         except Exception as e:

@@ -12,6 +12,7 @@ Bulk download games from [itch.io](https://itch.io/)
   - Creator/profile pages (ex. https://kiseff.itch.io/, https://itch.io/profile/pancelor).
   - Individual games and titles (ex. https://maddymakesgamesinc.itch.io/celeste,
     https://dragonruby.itch.io/dragonruby-gtk, or https://supergiant-games.itch.io/pyre).
+- Can mirror public, embedded HTML5 games for offline play (see [HTML5 games](#html5-games)).
 - Currently **NOT** supported:
   - Access restricted games ([#16](https://github.com/DragoonAethis/itch-dl/issues/16))
   - Bundles ([#11](https://github.com/DragoonAethis/itch-dl/issues/11)) - workaround:
@@ -62,6 +63,37 @@ manually grab whatever was not handled for you automatically.
 The downloader also grabs the entry page HTML, which usually comes with controls and such. By
 default, it does not download images, assets and so on, just the text - use `--mirror-web` to
 try and download these as well. This does not work very well yet, but gets the basics done.
+
+## HTML5 games
+
+Public HTML5 games are played from an `html-classic.itch.zone` embed and may not expose a
+downloadable upload through itch.io's uploads API. Add `--html5` to mirror the embedded game:
+
+```shell
+uvx itch-dl --html5 https://author.itch.io/game
+```
+
+For a public single game, `--html5` does not require an API key. If an API key is supplied,
+regular uploads are downloaded as usual as well. `--html5` also refreshes an existing download
+whose `metadata.json` is already present. Without the flag, itch-dl automatically falls back to
+the HTML5 mirror when the uploads API yields no saved files and no file filters are active.
+
+The embedded entry page and its local assets are saved below `files/html5/`, with a ready-to-play
+ZIP at `files/<game>-html5.zip`. `html5.json` records the source URLs, sizes, SHA-256 hashes,
+required/optional status, external references, and any errors. Declared Godot export sizes are
+verified, and the published copy is only replaced after the complete asset closure succeeds.
+
+The extracted site must be served over HTTP because browsers block WebAssembly fetches from
+`file://` URLs. For example:
+
+```shell
+python -m http.server 8000 --directory path/to/downloads/author/game/files/html5
+```
+
+Then open `http://localhost:8000/`. The downloader mirrors files referenced by the entry HTML,
+JavaScript, CSS, JSON, and Godot export configuration. External CDN references are recorded in
+the manifest but not mirrored, and runtime-generated URLs that never appear in those files may
+still need a manual review.
 
 
 ## Game Jam Entries JSON

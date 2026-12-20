@@ -46,7 +46,8 @@ def parse_args() -> argparse.Namespace:
     # These args must match config.py -> Settings class. Make sure all defaults here
     # evaluate to False, or load_config will override profile settings.
     parser.add_argument("--api-key", metavar="key", default=None,
-                        help="itch.io API key (required) - https://github.com/DragoonAethis/itch-dl/wiki/API-Keys")
+                        help="itch.io API key (required unless --html5 is used) - "
+                             "https://github.com/DragoonAethis/itch-dl/wiki/API-Keys")
     parser.add_argument("--cookie", metavar="eyJ...", default=None,
                         help="itch.io session cookie (optional) - https://github.com/DragoonAethis/itch-dl/wiki/API-Keys")
     parser.add_argument("--cf-clearance", metavar="cookie", default=None,
@@ -57,6 +58,8 @@ def parse_args() -> argparse.Namespace:
                         help="directory to save results into (default: current working dir)")
     parser.add_argument("--mirror-web", action="store_true",
                         help="try to fetch assets on game sites")
+    parser.add_argument("--html5", action="store_true",
+                        help="download the embedded HTML5 game (also during a refresh; works without an API key)")
     parser.add_argument("--urls-only", action="store_true",
                         help="print scraped game URLs without downloading them")
     parser.add_argument("--parallel", metavar="parallel", type=int, default=None,
@@ -95,27 +98,29 @@ def run() -> int:
     if settings.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    if not settings.api_key:
+    if not settings.api_key and not settings.html5:
         sys.exit(
-            "You did not provide an API key which itch-dl requires.\n"
+            "You did not provide an API key which itch-dl requires (or use --html5 for a public web game).\n"
             "See https://github.com/DragoonAethis/itch-dl/wiki/API-Keys for more info."
         )
 
     url_or_path = args.url_or_path
     del args  # Do not use `args` beyond this point.
 
-    # Check API key validity:
     client = ItchApiClient(settings)
-    profile_req = client.get("/profile")
-    if not profile_req.ok:
-        sys.exit(
-            f"Provided API key appears to be invalid: {profile_req.text}\n"
-            "See https://github.com/DragoonAethis/itch-dl/wiki/API-Keys for more info."
-        )
+    keys: dict[int, str] = {}
+    if settings.api_key:
+        # Check API key validity:
+        profile_req = client.get("/profile")
+        if not profile_req.ok:
+            sys.exit(
+                f"Provided API key appears to be invalid: {profile_req.text}\n"
+                "See https://github.com/DragoonAethis/itch-dl/wiki/API-Keys for more info."
+            )
 
-    data = profile_req.json()
-    user_id = data.get("user", {}).get("id")
-    settings.purged_user_id = user_id
+        data = profile_req.json()
+        user_id = data.get("user", {}).get("id")
+        settings.purged_user_id = user_id
 
     jobs = get_jobs_for_url_or_path(url_or_path, settings)
     logging.info("Found %d URL(s) total.", len(jobs))
@@ -136,8 +141,9 @@ def run() -> int:
     settings.download_to = os.path.normpath(settings.download_to or os.getcwd())
     os.makedirs(settings.download_to, exist_ok=True)
 
-    # Grab all the download keys (there's no way to fetch them per title...):
-    keys = get_download_keys(client)
+    if settings.api_key:
+        # Grab all the download keys (there's no way to fetch them per title...):
+        keys = get_download_keys(client)
 
     drive_downloads(jobs, settings, keys)
     return 0

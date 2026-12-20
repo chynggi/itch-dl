@@ -26,6 +26,7 @@ class Settings:
 
     download_to: str | None = None
     mirror_web: bool = False
+    html5: bool = False
     urls_only: bool = False
     parallel: int = 1
 
